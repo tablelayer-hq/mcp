@@ -27,6 +27,12 @@ release.
 `packages/sdk` is the typed client for the public REST API; `apps/cli` is the
 command-line tool built on it. Both are workspaces of this repository.
 
+The client talks to the hosted API at its EU regional host, `https://eu.api.<domain>`,
+where `<domain>` is the `domain` field of `brand/brand.json`. To use another host, set
+the `API_URL` variable named by the brand manifest (`<envPrefix>_API_URL`) or pass the
+`baseUrl` option to `new Client(...)`; the option wins over the variable. The CLI's
+`--url` login option and the MCP server read the same variable.
+
 ## Skills
 
 `skills/*/SKILL.md` are templates; `node scripts/render-skills.ts` renders them with
