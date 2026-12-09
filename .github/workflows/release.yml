@@ -1,0 +1,86 @@
+# Release: a protected tag vX.Y.Z on main builds the hosted MCP image with the
+# product's brand manifest (repository variable BRAND_MANIFEST_JSON), pushes and
+# signs it, and opens a pull request in the private infra repository that stages the
+# digest (GitHub App: variable RELEASE_APP_ID, secret RELEASE_APP_KEY). A tag that
+# raises the major version needs repository variable APPROVED_MAJOR set to it.
+# npm packages (SDK, CLI, server) are not published yet.
+name: release
+on:
+  push:
+    tags: ["v*.*.*"]
+permissions:
+  contents: read
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      image: ${{ steps.out.outputs.image }}
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { fetch-depth: 0 }
+      - id: v
+        env: { APPROVED_MAJOR: "${{ vars.APPROVED_MAJOR }}" }
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v([0-9]+)\.[0-9]+\.[0-9]+$ ]] || { echo "tag is not vX.Y.Z"; exit 1; }
+          major=${BASH_REMATCH[1]}
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag is not on main"; exit 1; }
+          prev=$(git tag --list 'v*.*.*' --sort=-v:refname | grep -vx "$GITHUB_REF_NAME" | head -1); pm=${prev#v}; pm=${pm%%.*}
+          if [ -n "$prev" ] && [ "$major" -gt "$pm" ] && [ "$APPROVED_MAJOR" != "$major" ]; then echo "major bump needs APPROVED_MAJOR=$major"; exit 1; fi
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { repository: "${{ github.repository_owner }}/collector", ref: "${{ vars.COLLECTOR_COMMIT }}", path: .repos/collector }
+      - env: { MANIFEST: "${{ vars.BRAND_MANIFEST_JSON }}" }
+        run: printf '%s' "$MANIFEST" | jq -e .productName > /dev/null && printf '%s' "$MANIFEST" > brand/release.json
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          build-contexts: collector=.repos/collector
+          build-args: BRAND_FILE=brand/release.json
+          platforms: linux/amd64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/mcp:v${{ steps.v.outputs.version }}
+            ghcr.io/${{ github.repository_owner }}/mcp:sha-${{ github.sha }}
+      - uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+      - run: cosign sign --yes "ghcr.io/${{ github.repository_owner }}/mcp@${{ steps.build.outputs.digest }}"
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/mcp
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - id: out
+        run: echo "image=ghcr.io/${{ github.repository_owner }}/mcp@${{ steps.build.outputs.digest }}" >> "$GITHUB_OUTPUT"
+
+  manifest-pr:
+    needs: image
+    runs-on: ubuntu-24.04
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          repositories: infra
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { repository: "${{ github.repository_owner }}/infra", token: "${{ steps.app.outputs.token }}" }
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          VERSION: ${{ needs.image.outputs.version }}
+        run: |
+          git switch -c "release/mcp-v$VERSION"
+          scripts/update-manifest.sh releases/staging-eu.json "mcp v$VERSION" "" mcp="${{ needs.image.outputs.image }}"
+          git -c user.name="release-bot" -c user.email="release-bot@users.noreply.github.com" commit -am "Stage mcp v$VERSION"
+          git push -u origin HEAD
+          gh pr create --title "Stage mcp v$VERSION" --body "Image built and signed by ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. Merging deploys staging-eu."

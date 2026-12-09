@@ -1,0 +1,10 @@
+{
+  "name": "@ctx/sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@ctx/brand": "link:../../.repos/collector/packages/brand"
+  }
+}

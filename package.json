@@ -1,0 +1,34 @@
+{
+  "name": "@ctx/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.1",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "bin": {
+    "mcp": "./src/stdio.ts"
+  },
+  "exports": {
+    ".": "./src/server.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "brand:guard": "node scripts/brand-guard.ts",
+    "check": "pnpm brand:guard && pnpm public-deps:guard && pnpm typecheck && pnpm test",
+    "public-deps:guard": "node scripts/public-deps-guard.ts"
+  },
+  "dependencies": {
+    "@ctx/brand": "link:.repos/collector/packages/brand",
+    "@ctx/sdk": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@ctx/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": { "cli": "./src/main.ts" },
+  "exports": { ".": "./src/main.ts" },
+  "dependencies": {
+    "@ctx/brand": "link:../../.repos/collector/packages/brand",
+    "@ctx/sdk": "workspace:*",
+    "commander": "15.1.0"
+  }
+}
