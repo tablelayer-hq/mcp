@@ -24,7 +24,7 @@ jobs:
       image: ${{ steps.out.outputs.image }}
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0 }
       - id: v
         env: { APPROVED_MAJOR: "${{ vars.APPROVED_MAJOR }}" }
@@ -35,7 +35,7 @@ jobs:
           prev=$(git tag --list 'v*.*.*' --sort=-v:refname | grep -vx "$GITHUB_REF_NAME" | head -1); pm=${prev#v}; pm=${pm%%.*}
           if [ -n "$prev" ] && [ "$major" -gt "$pm" ] && [ "$APPROVED_MAJOR" != "$major" ]; then echo "major bump needs APPROVED_MAJOR=$major"; exit 1; fi
           echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: "${{ github.repository_owner }}/collector", ref: "${{ vars.COLLECTOR_COMMIT }}", path: .repos/collector }
       - env: { MANIFEST: "${{ vars.BRAND_MANIFEST_JSON }}" }
         run: printf '%s' "$MANIFEST" | jq -e .productName > /dev/null && printf '%s' "$MANIFEST" > brand/release.json
@@ -75,7 +75,7 @@ jobs:
           app-id: ${{ vars.RELEASE_APP_ID }}
           private-key: ${{ secrets.RELEASE_APP_KEY }}
           repositories: infra
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: "${{ github.repository_owner }}/infra", token: "${{ steps.app.outputs.token }}" }
       - env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
