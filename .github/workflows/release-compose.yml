@@ -1,0 +1,86 @@
+# Continuous release of the hosted MCP server: every merge to main that changes what the
+# image runs builds it with the product's brand manifest (repository variable
+# BRAND_MANIFEST_JSON) and the collector at COLLECTOR_COMMIT, pushes it to the registry
+# tagged sha-<commit>, signs it (keyless, GitHub OIDC) with SBOM and provenance, and
+# dispatches deploy-compose.yml in the private infra repository with the digest. That
+# workflow deploys, checks from outside and rolls back on its own.
+#
+# Docs-only and test-only changes do not release. A newer merge cancels a build still
+# running for an older one. Needs the release-bot App (variable RELEASE_APP_ID, secret
+# RELEASE_APP_KEY) with Actions write on infra, so it can start the deploy.
+name: release-compose
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "test/**"
+      - "**/test/**"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-compose
+  cancel-in-progress: true
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      image: ${{ steps.out.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: "${{ github.repository_owner }}/collector", ref: "${{ vars.COLLECTOR_COMMIT }}", path: .repos/collector }
+      - env: { MANIFEST: "${{ vars.BRAND_MANIFEST_JSON }}" }
+        run: printf '%s' "$MANIFEST" | jq -e .productName > /dev/null && printf '%s' "$MANIFEST" > brand/release.json
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      - id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          build-contexts: collector=.repos/collector
+          build-args: BRAND_FILE=brand/release.json
+          platforms: linux/amd64
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: ghcr.io/${{ github.repository_owner }}/mcp:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - uses: sigstore/cosign-installer@7e8b541eb2e61bf99390e1afd4be13a184e9ebc5 # v3.10.1
+      - run: cosign sign --yes "ghcr.io/${{ github.repository_owner }}/mcp@${{ steps.build.outputs.digest }}"
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/mcp
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - id: out
+        run: echo "image=ghcr.io/${{ github.repository_owner }}/mcp@${{ steps.build.outputs.digest }}" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: image
+    runs-on: ubuntu-24.04
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          repositories: infra
+      - name: start deploy-compose in infra
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          INFRA: ${{ github.repository_owner }}/infra
+          IMAGE: ${{ needs.image.outputs.image }}
+        run: |
+          gh workflow run deploy-compose.yml -R "$INFRA" --ref main -f mcp="$IMAGE" -f source="mcp@${GITHUB_SHA::12}"
+          echo "deploy of mcp@${GITHUB_SHA::12} started in $INFRA" >> "$GITHUB_STEP_SUMMARY"
