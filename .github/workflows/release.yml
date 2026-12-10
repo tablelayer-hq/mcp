@@ -1,8 +1,10 @@
 # Release: a protected tag vX.Y.Z on main builds the hosted MCP image with the
 # product's brand manifest (repository variable BRAND_MANIFEST_JSON), pushes and
-# signs it, and opens a pull request in the private infra repository that stages the
-# digest (GitHub App: variable RELEASE_APP_ID, secret RELEASE_APP_KEY). A tag that
-# raises the major version needs repository variable APPROVED_MAJOR set to it.
+# signs it, and opens a pull request in the private infra repository that sets the
+# digest in releases/prod-eu.json (GitHub App: variable RELEASE_APP_ID, secret
+# RELEASE_APP_KEY); merging it deploys production-eu once the owner approves that
+# environment. A tag that raises the major version needs repository variable
+# APPROVED_MAJOR set to it.
 # npm packages (SDK, CLI, server) are not published yet.
 name: release
 on:
@@ -80,7 +82,7 @@ jobs:
           VERSION: ${{ needs.image.outputs.version }}
         run: |
           git switch -c "release/mcp-v$VERSION"
-          scripts/update-manifest.sh releases/staging-eu.json "mcp v$VERSION" "" mcp="${{ needs.image.outputs.image }}"
-          git -c user.name="release-bot" -c user.email="release-bot@users.noreply.github.com" commit -am "Stage mcp v$VERSION"
+          scripts/update-manifest.sh releases/prod-eu.json "mcp v$VERSION" "" mcp="${{ needs.image.outputs.image }}"
+          git -c user.name="release-bot" -c user.email="release-bot@users.noreply.github.com" commit -am "Release mcp v$VERSION"
           git push -u origin HEAD
-          gh pr create --title "Stage mcp v$VERSION" --body "Image built and signed by ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. Merging deploys staging-eu."
+          gh pr create --title "Release mcp v$VERSION" --body "Image built and signed by ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. Merging deploys production-eu (environment approval required)."
