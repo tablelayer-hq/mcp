@@ -1,10 +1,24 @@
+import { readFileSync } from 'node:fs';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 import { loadBrand } from '@ctx/brand';
 import { ApiError, Client } from '@ctx/sdk';
+import { SHOW_ANSWER_DESCRIPTION, answerText, buildAnswer, chartProblem, showAnswerShape } from './answer.ts';
 
 // MCP server (docs mcp-repo/tools.md): eight tools, one resource template, one
-// prompt. Every tool maps to exactly one public REST call; the server holds no data.
+// prompt (plus show_answer and its view in local mode, below). Every tool maps to exactly one public REST call; the server holds no data.
+// Local mode adds show_answer and its view (MCP Apps): the agent passes rows it fetched
+// itself, so they stay on the user's machine; only definition slugs reach the API.
+
+export const ANSWER_VIEW_URI = 'ui://answer/view.html';
+const viewHtml = (): string => {
+  try {
+    return readFileSync(new URL('../dist/answer.html', import.meta.url), 'utf8');
+  } catch {
+    return '<!DOCTYPE html><html><body><p>The answer view is not built. Run <code>pnpm build:view</code>.</p></body></html>';
+  }
+};
 
 export const SERVER_VERSION = '0.1.0';
 const brand = loadBrand();
@@ -49,6 +63,8 @@ const safe = <A>(fn: (args: A) => Promise<ToolResult>) => async (args: A): Promi
 export interface ServerOptions {
   client: Client;
   defaultContext?: string;
+  /** Register show_answer and its view. Local (stdio) mode only: its rows must not reach a hosted server. */
+  views?: boolean;
 }
 
 export function createServer(opts: ServerOptions): McpServer {
@@ -172,6 +188,23 @@ export function createServer(opts: ServerOptions): McpServer {
       return { contents: [{ uri: uri.href, mimeType: 'text/markdown', text: pack.markdown }] };
     },
   );
+
+  if (opts.views) {
+    registerAppTool(
+      server,
+      'show_answer',
+      { title: 'Show answer', description: SHOW_ANSWER_DESCRIPTION, inputSchema: showAnswerShape, annotations: { readOnlyHint: true }, _meta: { ui: { resourceUri: ANSWER_VIEW_URI } } },
+      safe(async (a: z.infer<z.ZodObject<typeof showAnswerShape>>) => {
+        const problem = a.chart ? chartProblem(a.chart) : null;
+        if (problem) return { content: [{ type: 'text' as const, text: `Not shown: ${problem}` }], isError: true };
+        const view = await buildAnswer(client, a, brand.productName);
+        return text(answerText(view), view as unknown as Record<string, unknown>);
+      }),
+    );
+    registerAppResource(server, `${brand.productName} answer view`, ANSWER_VIEW_URI, { mimeType: RESOURCE_MIME_TYPE }, async () => ({
+      contents: [{ uri: ANSWER_VIEW_URI, mimeType: RESOURCE_MIME_TYPE, text: viewHtml() }],
+    }));
+  }
 
   server.registerPrompt('analyst_preamble', { description: 'How to use the context tools when answering data questions', argsSchema: { context: z.string().optional() } }, async (a) => ({
     messages: [{ role: 'user', content: { type: 'text', text: `${ANALYST_PREAMBLE}${a.context ? `\nUse the context "${a.context}".` : ''}` } }],
