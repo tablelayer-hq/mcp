@@ -14,20 +14,23 @@
     ".": "./src/server.ts"
   },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p view/tsconfig.json --noEmit",
     "test": "vitest run",
+    "build:view": "node scripts/build-view.ts",
     "brand:guard": "node scripts/brand-guard.ts",
-    "check": "pnpm brand:guard && pnpm public-deps:guard && pnpm typecheck && pnpm test",
+    "check": "pnpm brand:guard && pnpm public-deps:guard && pnpm typecheck && pnpm build:view && pnpm test",
     "public-deps:guard": "node scripts/public-deps-guard.ts"
   },
   "dependencies": {
     "@ctx/brand": "link:.repos/collector/packages/brand",
     "@ctx/sdk": "workspace:*",
+    "@modelcontextprotocol/ext-apps": "1.7.5",
     "@modelcontextprotocol/sdk": "1.32.2",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "esbuild": "0.28.2",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   }

@@ -10,10 +10,19 @@ data; every tool maps to one call of the public REST API.
 `check_query`, `report_gap`, `propose_definition`; the resource
 `ctx://contexts/{slug}`; the prompt `analyst_preamble`.
 
+Local mode also offers `show_answer`, an MCP Apps tool with one view
+(`ui://answer/view.html`): after the agent runs a query through the customer's own
+warehouse connector, it passes the answer and rows to draw a line, bar, figure or
+table. The rows stay on the user's machine; only definition slugs go to the API, and
+the server, not the model, states whether each definition is official. Every call
+also returns the full answer as text for clients without views. Hosted mode does not
+offer it, because the rows would reach the hosted server.
+
 ## Run
 
 ```sh
 node scripts/link-repos.ts && pnpm install
+pnpm build:view   # bundles the show_answer view into dist/answer.html
 # local (stdio): set the API key and URL variables named by brand/brand.json
 node src/stdio.ts
 ```
@@ -35,7 +44,7 @@ the brand manifest into `dist/skills`.
 ## Development
 
 ```sh
-pnpm check   # brand guard, typecheck, tests
+pnpm check   # brand guard, typecheck, view build, tests
 ```
 
 Apache-2.0; contributions under the Developer Certificate of Origin.

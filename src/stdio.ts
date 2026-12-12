@@ -12,5 +12,5 @@ if (!apiKey) {
 }
 const baseUrl = readEnv('API_URL');
 const defaultContext = readEnv('DEFAULT_CONTEXT');
-const server = createServer({ client: new Client({ apiKey, ...(baseUrl ? { baseUrl } : {}) }), ...(defaultContext ? { defaultContext } : {}) });
+const server = createServer({ client: new Client({ apiKey, ...(baseUrl ? { baseUrl } : {}) }), ...(defaultContext ? { defaultContext } : {}), views: true });
 await server.connect(new StdioServerTransport());
