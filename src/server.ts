@@ -20,7 +20,8 @@ const viewHtml = (): string => {
   }
 };
 
-export const SERVER_VERSION = '0.1.0';
+// The release workflow stamps the tag's version into package.json before the image build.
+export const SERVER_VERSION = (JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string }).version;
 const brand = loadBrand();
 
 export const ANALYST_PREAMBLE = [
