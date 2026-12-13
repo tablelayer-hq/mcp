@@ -2,7 +2,8 @@ import { Client as McpClient } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { describe, expect, it } from 'vitest';
 import { Client } from '@ctx/sdk';
-import { ANALYST_PREAMBLE, createServer } from '../src/server.ts';
+import { readFileSync } from 'node:fs';
+import { ANALYST_PREAMBLE, SERVER_VERSION, createServer } from '../src/server.ts';
 
 // Tool mapping against a stub API: each tool makes exactly one REST call and maps
 // problem codes to agent-readable errors.
@@ -30,6 +31,13 @@ async function connect(f: typeof fetch) {
 }
 
 describe('MCP server', () => {
+  it('reports the package version as serverInfo.version', async () => {
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
+    const c = await connect(stubFetch({}).f);
+    expect(SERVER_VERSION).toBe(pkg.version);
+    expect(c.getServerVersion()?.version).toBe(pkg.version);
+  });
+
   it('get_context returns the pack verbatim with one REST call', async () => {
     const pack = '<!-- ctx-pack sha256:abc graph:1 -->\n# Context: finance\n';
     const { f, calls } = stubFetch({ 'POST /v1/context': () => new Response(pack, { headers: { 'ctx-pack': 'sha256:abc', 'ctx-graph-version': '1', 'ctx-tokens': '5', 'ctx-coverage': 'full' } }) });
