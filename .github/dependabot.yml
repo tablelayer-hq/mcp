@@ -1,8 +1,26 @@
+# Weekly update pull requests. npm covers the pnpm workspace (pnpm-lock.yaml): minor and
+# patch updates come grouped in one pull request, majors one by one. Security updates
+# (Dependabot alerts) are not grouped and are not held to the weekly schedule.
 version: 2
 updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly }
+    open-pull-requests-limit: 10
+    commit-message: { prefix: "chore(deps)", prefix-development: "chore(deps-dev)" }
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
+    ignore:
+      # cosign-installer v4 installs cosign v3, which stores image signatures in the new
+      # bundle format under a different tag. Our images are verified with cosign v2, which
+      # does not find those signatures ("no signatures found"). Every repository that signs
+      # or verifies moves to v4 together, verifier first; until then stay on v3.
+      - dependency-name: sigstore/cosign-installer
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: docker
     directory: /
     schedule: { interval: weekly }

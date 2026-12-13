@@ -1,4 +1,4 @@
-import { loadBrand } from '@ctx/brand';
+import { loadBrand, readEnv } from '@ctx/brand';
 
 // TypeScript SDK over the public REST API. It talks only to /v1 and
 // carries no product name: the brand reaches users through the package name.
@@ -57,8 +57,16 @@ export class ApiError extends Error {
   }
 }
 
-export function defaultBaseUrl(): string {
-  return `https://api.${loadBrand().domain}`;
+/** The hosted API's regional host. The edge serves the API only at a regional host. */
+export const DEFAULT_REGION = 'eu';
+
+/**
+ * The base URL used when no `baseUrl` option is given: the brand's `API_URL` variable
+ * when set, else the hosted EU regional API (`https://eu.api.<domain>`).
+ */
+export function defaultBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const brand = loadBrand(env);
+  return readEnv('API_URL', env, brand) ?? `https://${DEFAULT_REGION}.api.${brand.domain}`;
 }
 
 export class Client {

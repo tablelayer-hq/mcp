@@ -1,7 +1,7 @@
-# Checks on every pull request and on main: brand guard (secret BRAND_FORBIDDEN adds
-# words), public-deps guard, typecheck, tests, and the image build. The brand
-# package comes from the public collector repository at the commit in repository
-# variable COLLECTOR_COMMIT until it is published.
+# Checks on every pull request and on main: known vulnerabilities (OSV-Scanner), brand
+# guard (secret BRAND_FORBIDDEN adds words), public-deps guard, typecheck, tests, and
+# the image build. The brand package comes from the public collector repository at the
+# commit in repository variable COLLECTOR_COMMIT until it is published.
 name: ci
 on:
   pull_request:
@@ -13,14 +13,39 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # Known vulnerabilities in the lockfile (OSV-Scanner): high and critical findings (CVSS
+  # 7 or more, or unscored, as for malicious packages) fail; lower ones are listed in the
+  # job summary. Accepted findings go in osv-scanner.toml with a reason and an expiry.
+  osv:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: OSV-Scanner
+        run: |
+          # osv-scanner v2.7.1. Exit 1 means findings (judged below); anything above is a failure of the scan.
+          set +e
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP:/out" -w /src \
+            ghcr.io/google/osv-scanner@sha256:a70ffffc2bfd33482953e5d6b64c6fcdb30239717a07b0f0d3ab2859ce3e4cde \
+            scan source -r --format json --output-file /out/osv.json .
+          code=$?
+          set -e
+          if [ "$code" -gt 1 ]; then echo "::error::osv-scanner failed with exit code $code"; exit "$code"; fi
+          jq -r '.results[]?.packages[]? | .package as $p | .groups[]? | "\(.max_severity // "?")\t\($p.ecosystem) \($p.name)@\($p.version)\t\(.ids | join(" "))"' "$RUNNER_TEMP/osv.json" | sort -rn | tee -a "$GITHUB_STEP_SUMMARY"
+          blocking=$(jq '[.results[]?.packages[]?.groups[]? | select((.max_severity // "") == "" or ((.max_severity | tonumber) >= 7))] | length' "$RUNNER_TEMP/osv.json")
+          if [ "$blocking" -gt 0 ]; then
+            echo "::error::$blocking high or critical finding(s); upgrade, or list them in osv-scanner.toml with a reason and an expiry"
+            exit 1
+          fi
+
   check:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: "${{ github.repository_owner }}/collector", ref: "${{ vars.COLLECTOR_COMMIT }}", path: .repos/collector }
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with: { node-version: 22.18, cache: pnpm }
       - run: pnpm -C .repos/collector install --frozen-lockfile --filter '@ctx/brand...' && pnpm install --frozen-lockfile
       - env: { BRAND_FORBIDDEN: "${{ secrets.BRAND_FORBIDDEN }}" }
@@ -28,9 +53,9 @@ jobs:
   image:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { repository: "${{ github.repository_owner }}/collector", ref: "${{ vars.COLLECTOR_COMMIT }}", path: .repos/collector }
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with: { context: ., build-contexts: "collector=.repos/collector", push: false, cache-from: type=gha, cache-to: "type=gha,mode=max" }
