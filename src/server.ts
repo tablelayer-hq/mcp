@@ -7,7 +7,7 @@ import { ApiError, Client } from '@ctx/sdk';
 import { SHOW_ANSWER_DESCRIPTION, answerText, buildAnswer, chartProblem, showAnswerShape } from './answer.ts';
 
 // MCP server (docs mcp-repo/tools.md): eight tools, one resource template, one
-// prompt (plus show_answer and its view in local mode, below). Every tool maps to exactly one public REST call; the server holds no data.
+// prompt. Every tool maps to exactly one public REST call; the server holds no data.
 // Local mode adds show_answer and its view (MCP Apps): the agent passes rows it fetched
 // itself, so they stay on the user's machine; only definition slugs reach the API.
 
