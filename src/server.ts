@@ -3,13 +3,19 @@ import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mc
 import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { z } from 'zod';
 import { loadBrand } from '@ctx/brand';
-import { ApiError, Client } from '@ctx/sdk';
+import { ApiError, Client, isPipelineHash, ledgerLeaks, type Conformance, type PipelineRun, type RunLedger } from '@ctx/sdk';
+import { RunnerError, collectorRunner, type PipelineRunner } from '@ctx/sdk/runner';
 import { SHOW_ANSWER_DESCRIPTION, answerText, buildAnswer, chartProblem, showAnswerShape } from './answer.ts';
+import { ReportedLedger, hashOf, runText, summarize } from './pipeline.ts';
+import { PipelineRunLedger } from './protocol/pipeline.ts';
 
-// MCP server (docs mcp-repo/tools.md): eight tools, one resource template, one
+// MCP server (docs mcp-repo/tools.md): eleven tools, one resource template, one
 // prompt. Every tool maps to exactly one public REST call; the server holds no data.
 // Local mode adds show_answer and its view (MCP Apps): the agent passes rows it fetched
 // itself, so they stay on the user's machine; only definition slugs reach the API.
+// Local and tenant modes add run_pipeline: the result goes back to the agent, and
+// only the run's ledger (counts) goes to the API. Hosted mode offers neither, because
+// the values would pass through the hosted server.
 
 export const ANSWER_VIEW_URI = 'ui://answer/view.html';
 const viewHtml = (): string => {
@@ -48,6 +54,10 @@ export function toolError(err: unknown): ToolResult {
     else if (err.code === 'not_found') message = `Not found: ${err.message}.`;
     else if (err.code === 'budget_too_small') message = `Budget too small: ${err.message}.`;
     else if (err.code === 'rate_limited') message = 'Rate limited; retry shortly.';
+    else if (err.code === 'invalid_state' && (err.body as { reason?: unknown } | null)?.reason === 'tenant_mode_only')
+      message = `This ${name} server runs pipelines only in tenant mode. Run it with your collector (\`${brand.cli} pipeline run\`, or run_pipeline in local mode) and report the ledger.`;
+    else if (err.code === 'invalid_state' && (err.body as { reason?: unknown } | null)?.reason === 'pipeline_not_approved')
+      message = `Not run: ${err.message}. run_pipeline refuses until a steward approves this version.`;
     else if (err.status < 500) message = `${err.code}: ${err.message}`;
   }
   return { content: [{ type: 'text', text: message }], isError: true };
@@ -61,16 +71,48 @@ const safe = <A>(fn: (args: A) => Promise<ToolResult>) => async (args: A): Promi
   }
 };
 
+/** local: stdio on the user's machine. tenant: inside the customer's install, next to its API. hosted: our hosted server. */
+export type Mode = 'local' | 'tenant' | 'hosted';
+
 export interface ServerOptions {
   client: Client;
   defaultContext?: string;
-  /** Register show_answer and its view. Local (stdio) mode only: its rows must not reach a hosted server. */
+  /** Default: hosted, or local when `views` is set. */
+  mode?: Mode;
+  /** Register show_answer and its view. Default: every mode but hosted, whose server must not receive rows. */
   views?: boolean;
+  /** Local mode: executes pipelines (default: the collector on PATH). */
+  runner?: PipelineRunner;
 }
+
+const RECENT_RUNS = 50;
+
+const reviewOf = (rec: { version: number; versions?: Array<{ version: number; review?: string; reviewReason?: string | null }> }) => rec.versions?.find((v) => v.version === rec.version);
+
+/** Why a version may not run yet, or null when a steward approved it. */
+function notApproved(id: string, rec: Parameters<typeof reviewOf>[0]): string | null {
+  const v = reviewOf(rec);
+  if (v?.review === 'approved') return null;
+  if (v?.review === 'rejected') return `Not run: ${id} v${rec.version} was rejected in review${v.reviewReason ? ` (${v.reviewReason})` : ''}.`;
+  return `Not run: ${id} v${rec.version} awaits a steward's review. run_pipeline refuses until a steward approves it.`;
+}
+
+function conformanceText(c: Conformance, id: string): string {
+  if (c.status === 'unknown_pipeline') return `Conformance: unknown_pipeline. The ledger's pipelineHash matches no stored version of ${id}; read it again with get_pipeline and copy its pipelineHash.`;
+  return `Conformance: ${c.status}.${c.problems.length ? `\n${c.problems.map((p) => `- ${p}`).join('\n')}` : ''}`;
+}
+/** JSON with sorted keys, so a ledger compares equal after a schema parse reorders it. */
+const canonical = (v: unknown): string =>
+  Array.isArray(v) ? `[${v.map(canonical).join(',')}]` : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`).join(',')}}` : JSON.stringify(v);
 
 export function createServer(opts: ServerOptions): McpServer {
   const { client } = opts;
+  const mode: Mode = opts.mode ?? (opts.views ? 'local' : 'hosted');
+  const views = opts.views ?? mode !== 'hosted';
   const server = new McpServer({ name: brand.mcpServerName, version: SERVER_VERSION });
+  // Ledgers of runs this server executed, so show_answer can tell them from ones an agent passes in.
+  const ranHere = new Map<string, string>();
+  const executorOf = (l: RunLedger) => (ranHere.get(l.run) === canonical(l.steps) ? 'runner' : 'agent');
 
   server.registerTool(
     'get_context',
@@ -172,6 +214,122 @@ export function createServer(opts: ServerOptions): McpServer {
     }),
   );
 
+  server.registerTool(
+    'get_pipeline',
+    {
+      description: 'Read a metric pipeline (ctx.pipeline/1): its sources, steps, guards, review status and pipelineHash. Run it with run_pipeline where offered, or follow it step by step with your own tools and report the ledger with report_pipeline_run, copying pipelineHash into it.',
+      inputSchema: { id: z.string().min(1).describe('Pipeline id, e.g. pl:support_load_by_usage_tier'), version: z.number().int().positive().optional() },
+      annotations: { readOnlyHint: true },
+    },
+    safe(async (a) => {
+      const rec = await client.pipelines.get(a.id, a.version ? { version: a.version } : {});
+      const p = rec.pipeline;
+      const lines = [
+        `### ${p.id}@${p.version}${p.title ? `: ${p.title}` : ''} (${rec.status}${p.signature ? ', signed' : ', unsigned'})`,
+        !isPipelineHash(rec.pipelineHash)
+          ? 'pipelineHash: not available, so a self-executed run cannot be reported yet'
+          : hashOf(p) !== rec.pipelineHash
+            ? `pipelineHash: ${rec.pipelineHash} does not match this document (${hashOf(p) ?? 'it does not parse as ctx.pipeline/1'}); do not run or report it until the pipeline is compiled again`
+            : `pipelineHash: ${rec.pipelineHash} (copy it into the ledger if you run the steps yourself)`,
+        `Review: ${reviewOf(rec)?.review ?? 'unknown'}${reviewOf(rec)?.review === 'proposed' ? ' (awaits a steward; it cannot run, verify or be certified until approved)' : reviewOf(rec)?.review === 'rejected' && reviewOf(rec)?.reviewReason ? ` (${reviewOf(rec)!.reviewReason})` : ''}`,
+        `Versions: ${(rec.versions ?? []).map((v) => v.version).join(', ') || p.version}${rec.summary?.currentVersion ? ` (certified: v${rec.summary.currentVersion})` : ' (none certified)'}`,
+        ...(rec.outdated ?? []).map((o) => `Outdated: ${o} is no longer certified at the version this pipeline used; propose it again.`),
+        ...(rec.status !== 'certified' && rec.certification?.blockers.length ? [`Not certifiable yet: ${rec.certification.blockers.join('; ')}`] : []),
+        ...(p.derivedFrom?.length ? [`Derived from ${p.derivedFrom.map((d) => `${d.definition} v${d.version}`).join(', ')}`] : []),
+        '',
+        ...p.steps.map((s, i) => `${i + 1}. ${s.id} (${s.op})${s.guards && Object.keys(s.guards).length ? `, guards: ${Object.keys(s.guards).join(', ')}` : ''}`),
+        '',
+        '```json',
+        JSON.stringify(p, null, 2),
+        '```',
+      ];
+      return text(lines.join('\n'), rec as unknown as Record<string, unknown>);
+    }),
+  );
+
+  server.registerTool(
+    'propose_pipeline',
+    {
+      description:
+        'Propose a metric pipeline for a certified metric, grouped by up to 10 dimensions. The control plane compiles it from the certified definitions and approved joins, deterministically. The version awaits a steward\'s review: until it is approved it cannot run (run_pipeline refuses), verify or be certified; this call never approves or certifies it.',
+      inputSchema: { metric: z.string().min(1).describe('Slug of a certified metric definition'), dimensions: z.array(z.string().min(1)).max(10).optional().describe('Slugs of dimension definitions to group by') },
+    },
+    safe(async (a) => {
+      const res = await client.pipelines.propose({ metric: a.metric, ...(a.dimensions ? { dimensions: a.dimensions } : {}) });
+      const v = `${res.id} v${res.version}`;
+      const msg =
+        res.review === 'rejected'
+          ? `${v} was rejected in review${res.reason ? `: ${res.reason}` : ''}. Change the metric or dimensions, or ask a steward.`
+          : res.review === 'approved'
+            ? `${v} ${res.created ? 'is compiled and' : 'already exists and is'} approved. It needs a verify run on the collector and a steward's certification before it is official.`
+            : `${res.created ? 'Proposed' : 'Already proposed:'} ${v}. It awaits a steward's review; run_pipeline refuses it until a steward approves it, and only then can it be verified and certified.`;
+      return text(msg, { ...res });
+    }),
+  );
+
+  server.registerTool(
+    'report_pipeline_run',
+    {
+      description:
+        'Report the ledger (ctx.pipeline-run/1) of a pipeline you executed yourself, for the conformance check. The ledger holds row counts and guard outcomes per step only: never values, names, emails or result rows. The run is recorded as self-reported.',
+      inputSchema: { id: z.string().min(1).describe('Pipeline id'), ledger: ReportedLedger },
+    },
+    safe(async (a) => {
+      if (!a.ledger.pipeline.startsWith(`${a.id}@`)) return { content: [{ type: 'text' as const, text: `Not reported: the ledger is for ${a.ledger.pipeline}, not ${a.id}.` }], isError: true };
+      const res = await client.pipelines.reportRun(a.id, { ...a.ledger, executor: 'self-reported' });
+      const c = res.conformance;
+      return text(`Ledger recorded as run ${res.run.id} (self-reported). ${conformanceText(c, a.id)}`, { run: res.run.id, conformance: c });
+    }),
+  );
+
+  if (mode !== 'hosted') {
+    const runner = mode === 'local' ? (opts.runner ?? collectorRunner()) : null;
+    server.registerTool(
+      'run_pipeline',
+      {
+        description:
+          mode === 'local'
+            ? 'Run a metric pipeline with the collector on this machine and get its result. Only versions a steward approved run. The result stays here; only the run ledger (counts and guard outcomes) is sent to the API. Show the answer with show_answer and pass the ledger as pipeline_run.'
+            : 'Run a metric pipeline inside this install and get its result. Only versions a steward approved run. The result stays in the install. Show the answer with show_answer and pass the ledger as pipeline_run.',
+        inputSchema: { id: z.string().min(1).describe('Pipeline id'), version: z.number().int().positive().optional(), params: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional() },
+      },
+      safe(async (a) => {
+        let run: PipelineRun;
+        let reported: string;
+        if (runner) {
+          const rec = await client.pipelines.get(a.id, a.version ? { version: a.version } : {});
+          const refused = notApproved(a.id, rec);
+          if (refused) return { content: [{ type: 'text' as const, text: refused }], isError: true };
+          try {
+            run = await runner.run(rec.pipeline, a.params ?? {});
+          } catch (err) {
+            if (err instanceof RunnerError) return { content: [{ type: 'text' as const, text: err.message }], isError: true };
+            throw err;
+          }
+          const ledger = PipelineRunLedger.safeParse(run.ledger);
+          const leaks = ledger.success ? ledgerLeaks(run.ledger, run.result) : [];
+          if (!ledger.success) reported = 'The ledger was not sent: it is not a counts-only ledger.';
+          else if (leaks.length) reported = `The ledger was not sent: it carries result values at ${leaks.join(', ')}.`;
+          else if (!isPipelineHash(rec.pipelineHash)) reported = 'The ledger was not sent: the API returned no valid pipelineHash for this version.';
+          else if (hashOf(rec.pipeline) !== rec.pipelineHash) reported = 'The ledger was not sent: the API\'s pipelineHash is not the hash of the document it served.';
+          else if (run.ledger.pipelineHash !== rec.pipelineHash) reported = `The ledger was not sent: its pipelineHash is not the hash of ${rec.pipeline.id}@${rec.pipeline.version}.`;
+          else if (run.ledger.executor !== 'verified-runner') reported = 'The ledger was not sent: the runner did not mark it verified-runner.';
+          else {
+            const res = await client.pipelines.reportRun(a.id, run.ledger);
+            reported = `Ledger recorded as run ${res.run.id}. ${conformanceText(res.conformance, a.id)}`;
+          }
+        } else {
+          run = await client.pipelines.run(a.id, { ...(a.version ? { version: a.version } : {}), ...(a.params ? { params: a.params } : {}) });
+          reported = 'Ledger recorded by this install.';
+        }
+        ranHere.set(run.ledger.run, canonical(run.ledger.steps));
+        if (ranHere.size > RECENT_RUNS) ranHere.delete(ranHere.keys().next().value!);
+        const summary = summarize(run.ledger, 'runner');
+        return text(runText(run, summary, reported), { result: run.result, ledger: run.ledger, summary });
+      }),
+    );
+  }
+
   server.registerResource(
     'context',
     new ResourceTemplate('ctx://contexts/{slug}', {
@@ -190,7 +348,7 @@ export function createServer(opts: ServerOptions): McpServer {
     },
   );
 
-  if (opts.views) {
+  if (views) {
     registerAppTool(
       server,
       'show_answer',
@@ -198,7 +356,7 @@ export function createServer(opts: ServerOptions): McpServer {
       safe(async (a: z.infer<z.ZodObject<typeof showAnswerShape>>) => {
         const problem = a.chart ? chartProblem(a.chart) : null;
         if (problem) return { content: [{ type: 'text' as const, text: `Not shown: ${problem}` }], isError: true };
-        const view = await buildAnswer(client, a, brand.productName);
+        const view = await buildAnswer(client, a, brand.productName, executorOf);
         return text(answerText(view), view as unknown as Record<string, unknown>);
       }),
     );

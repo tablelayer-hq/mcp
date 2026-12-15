@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { ApiError, type Client } from '@ctx/sdk';
 import { formatValue, type NumberFormat } from './format.ts';
+import { summarize, type PipelineSummary } from './pipeline.ts';
+import { PipelineRunLedger } from './protocol/pipeline.ts';
 
 export { formatValue };
 
@@ -70,6 +72,7 @@ export const showAnswerShape = {
     .optional()
     .describe('Caveats you saw in the data: few rows, missing days, outside figures, duplicates'),
   follow_ups: z.array(z.string().min(1).max(60)).max(3).optional().describe('Up to 3 short follow-up questions'),
+  pipeline_run: PipelineRunLedger.optional().describe('The run ledger, when the answer came from a metric pipeline (run_pipeline returns it). The view shows its guard badges; counts only, never rows.'),
 };
 export type ShowAnswerArgs = z.infer<z.ZodObject<typeof showAnswerShape>>;
 
@@ -78,6 +81,7 @@ export const SHOW_ANSWER_DESCRIPTION = [
   'Call it after you have run the query and know the answer. Pick the chart by the question:',
   'a trend over time → line; comparing a few items → bar (horizontal for long names or rankings); one number → figure; a list to read → table.',
   'Pass the definition slugs the query used; never state trust yourself. Keep rows to what the chart needs.',
+  'When the answer came from a metric pipeline, pass its run ledger as pipeline_run.',
 ].join(' ');
 
 export type TrustLevel = 'official' | 'mixed' | 'unofficial' | 'withheld' | 'none';
@@ -105,6 +109,7 @@ export interface AnswerView {
   trust: { level: TrustLevel; label: string; definitions: DefinitionTrust[] };
   notices: Notice[];
   followUps: string[];
+  pipeline: PipelineSummary | null;
 }
 
 /** Checks the chart's column references against its rows; returns a readable problem or null. */
@@ -168,22 +173,29 @@ export function trustOf(defs: DefinitionTrust[]): AnswerView['trust'] {
 
 const TONE: Record<z.infer<typeof NoticeKind>, Notice['tone']> = { small_sample: 'warn', partial: 'warn', stale: 'warn', outside_source: 'neutral', quality_check: 'warn' };
 
-export async function buildAnswer(client: Client, a: ShowAnswerArgs, product: string): Promise<AnswerView> {
+/**
+ * `executorOf` tells whether this server ran the ledger's pipeline (runner) or the agent
+ * passed in a ledger of its own (agent, labelled self-reported).
+ */
+export async function buildAnswer(client: Client, a: ShowAnswerArgs, product: string, executorOf: (ledger: NonNullable<ShowAnswerArgs['pipeline_run']>) => 'runner' | 'agent' = () => 'agent'): Promise<AnswerView> {
   const slugs = [...new Set(a.definitions ?? [])];
   const defs = await Promise.all(slugs.map((s) => lookup(client, s)));
   const trust = trustOf(defs);
   const notices: Notice[] = (a.notices ?? []).map((n) => ({ tone: TONE[n.kind], text: n.text }));
   if (trust.level === 'withheld') notices.unshift({ tone: 'bad', text: `${trust.label}: its definition is under review, so no chart is shown.` });
+  const pipeline = a.pipeline_run ? summarize(a.pipeline_run, executorOf(a.pipeline_run)) : null;
+  if (pipeline?.status === 'failed') notices.unshift({ tone: 'bad', text: `${pipeline.label}. No chart is shown.` });
   return {
     product,
     question: a.question,
     title: a.title,
     answerText: a.answer_text,
     freshness: a.freshness ?? null,
-    chart: trust.level === 'withheld' ? null : (a.chart ?? null),
+    chart: trust.level === 'withheld' || pipeline?.status === 'failed' ? null : (a.chart ?? null),
     trust,
     notices,
     followUps: a.follow_ups ?? [],
+    pipeline,
   };
 }
 
@@ -204,6 +216,7 @@ export function answerText(v: AnswerView): string {
         (c.rows.length > shown.length ? `\n(${c.rows.length - shown.length} more rows)` : ''),
     );
   }
+  if (v.pipeline && v.pipeline.status !== 'failed') out.push(`${v.pipeline.label} (${v.pipeline.pipeline}, run ${v.pipeline.run})`);
   out.push(`Source: ${v.product} · ${v.trust.label}${v.freshness ? ` · ${v.freshness}` : ''}`);
   return out.join('\n\n');
 }

@@ -1,4 +1,7 @@
 import { loadBrand, readEnv } from '@ctx/brand';
+import { Pipelines } from './pipelines.ts';
+
+export * from './pipelines.ts';
 
 // TypeScript SDK over the public REST API. It talks only to /v1 and
 // carries no product name: the brand reaches users through the package name.
@@ -72,11 +75,14 @@ export function defaultBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
 export class Client {
   private readonly opts: ClientOptions;
   private readonly base: string;
+  /** Metric pipelines: get, propose, report a run's ledger, run in a tenant install. */
+  readonly pipelines: Pipelines;
 
   constructor(opts: ClientOptions) {
     if (!opts.apiKey) throw new Error('apiKey is required');
     this.opts = opts;
     this.base = (opts.baseUrl ?? defaultBaseUrl()).replace(/\/$/, '');
+    this.pipelines = new Pipelines((method, path, body) => this.request(method, path, body));
   }
 
   private async request(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
