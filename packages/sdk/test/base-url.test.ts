@@ -4,6 +4,10 @@ import { Client, defaultBaseUrl } from '../src/index.ts';
 
 const brand = loadBrand();
 const apiUrlVar = `${brand.envPrefix}_API_URL`;
+// The expected brand comes from BRAND_MANIFEST when it is set, so the env passed to
+// defaultBaseUrl keeps it and leaves out everything else.
+const manifest = process.env['BRAND_MANIFEST'];
+const env = (vars: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => (manifest === undefined ? vars : { BRAND_MANIFEST: manifest, ...vars });
 
 function capture(): { fetch: typeof fetch; urls: string[] } {
   const urls: string[] = [];
@@ -16,12 +20,12 @@ function capture(): { fetch: typeof fetch; urls: string[] } {
 
 describe('default base URL', () => {
   it('is the EU regional API host of the brand domain', () => {
-    expect(defaultBaseUrl({})).toBe(`https://eu.api.${brand.domain}`);
+    expect(defaultBaseUrl(env())).toBe(`https://eu.api.${brand.domain}`);
   });
 
   it('takes the brand API_URL variable over the default', () => {
-    expect(defaultBaseUrl({ [apiUrlVar]: 'https://us.api.example.test' })).toBe('https://us.api.example.test');
-    expect(defaultBaseUrl({ [apiUrlVar]: '' })).toBe(`https://eu.api.${brand.domain}`);
+    expect(defaultBaseUrl(env({ [apiUrlVar]: 'https://us.api.example.test' }))).toBe('https://us.api.example.test');
+    expect(defaultBaseUrl(env({ [apiUrlVar]: '' }))).toBe(`https://eu.api.${brand.domain}`);
   });
 
   it('is used by the client when no baseUrl option is given', async () => {
