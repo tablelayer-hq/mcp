@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-16)
 
 Minor: new tools; existing tools are unchanged.
 
@@ -11,4 +11,4 @@ Minor: new tools; existing tools are unchanged.
 - Tenant mode for the HTTP server (brand variable `MCP_MODE=tenant`): offers `run_pipeline` and `show_answer`, since values stay in the install.
 - SDK: `client.pipelines.list|get|propose|runs|getRun|reportRun|run|verify|certify|getReview|review`, review states on versions, pipeline and ledger types, `ledgerShapeProblems` and `ledgerLeaks`, and `collectorRunner()` from `@ctx/sdk/runner`. `reportRun` refuses a ledger that is not counts-only.
 - CLI: `pipeline get <id>` and `pipeline run <id>` (exit 1 when the run failed or its ledger does not conform).
-- Skill `metric-pipeline`: fetch, run or self-execute a pipeline and report its ledger.
+- Skill `metric-pipeline`: fetch, run or self-execute a pipeline and report its ledger. (#20)
