@@ -5,9 +5,11 @@ import { createServer } from './server.ts';
 
 // Hosted mode, early access (docs mcp-repo/auth.md): the bearer API key is forwarded
 // to the API unchanged; stateless Streamable HTTP, one server per request. OAuth
-// token exchange comes later.
+// token exchange comes later. Tenant mode is the same server inside a customer's
+// install, next to its API: it also offers show_answer and run_pipeline, because the
+// values stay in the install.
 
-export function startHttp(opts: { apiUrl: string; port: number; host?: string }): Server {
+export function startHttp(opts: { apiUrl: string; port: number; host?: string; mode?: 'hosted' | 'tenant' }): Server {
   const http = createHttpServer(async (req, res) => {
     if (req.url === '/healthz') {
       res.writeHead(200).end('ok');
@@ -22,7 +24,7 @@ export function startHttp(opts: { apiUrl: string; port: number; host?: string })
       res.writeHead(401, { 'www-authenticate': 'Bearer' }).end();
       return;
     }
-    const server = createServer({ client: new Client({ apiKey: key, baseUrl: opts.apiUrl }) });
+    const server = createServer({ client: new Client({ apiKey: key, baseUrl: opts.apiUrl }), mode: opts.mode ?? 'hosted' });
     // Stateless: no session ids (the option must be present and undefined).
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined } as unknown as ConstructorParameters<typeof StreamableHTTPServerTransport>[0]);
     res.on('close', () => {

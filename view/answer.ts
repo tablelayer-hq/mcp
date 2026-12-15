@@ -175,6 +175,33 @@ function chart(c: Chart | null): string {
 const ICON_OK = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 8.2l2 2 4-4.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const ICON_WARN = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M8 1.8l6.5 11.4H1.5z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.5v3M8 11.4v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
 
+const ICON_FAIL = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="7" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+const BADGE_ICON = { pass: ICON_OK, warn: ICON_WARN, fail: ICON_FAIL };
+
+const CONSERVATION = {
+  holds: { icon: ICON_OK, text: 'rows accounted for' },
+  violated: { icon: ICON_FAIL, text: 'rows not accounted for' },
+  unverifiable: { icon: ICON_WARN, text: 'row accounting unverifiable (opaque step)' },
+};
+const count = (n: number) => formatValue(n);
+
+/** The pipeline run behind the answer: its verdict, then each step's row accounting and guard badges. */
+function pipeline(p: AnswerView['pipeline']): string {
+  if (!p) return '';
+  const steps = p.steps
+    .map((s) => {
+      const c = CONSERVATION[s.conservation];
+      const badges = s.badges.map((b) => `<li class="badge ${b.outcome}" title="${esc(b.text ?? `${b.guard}: ${b.outcome}`)}">${BADGE_ICON[b.outcome]}<span>${esc(b.guard)}</span></li>`).join('');
+      return `<li class="step"><span class="cons ${s.conservation}" title="${esc(c.text)}" aria-label="${esc(c.text)}">${c.icon}</span><span class="step-name">${esc(s.step)} <span class="muted">${esc(s.op)}</span></span><span class="rows muted">${count(s.rowsIn)} → ${count(s.rowsOut)}</span>${badges ? `<ul class="badges">${badges}</ul>` : ''}</li>`;
+    })
+    .join('');
+  return `<section class="pipeline ${p.tone}" aria-label="Pipeline run">
+    <div class="pipeline-head">${p.tone === 'ok' ? ICON_OK : p.tone === 'bad' ? ICON_FAIL : ICON_WARN}<span>${esc(p.label)}</span></div>
+    <div class="muted small">${esc(p.pipeline)} · run ${esc(p.run)}${p.window ? ` · ${esc(p.window.from)} to ${esc(p.window.to)}` : ''}</div>
+    ${steps ? `<details><summary class="small">Steps and guards</summary><ul class="steps">${steps}</ul></details>` : ''}
+  </section>`;
+}
+
 function render(v: AnswerView): void {
   const named = v.trust.definitions.filter((d) => d.found).map((d) => d.name);
   root.innerHTML = `<article class="card">
@@ -184,6 +211,7 @@ function render(v: AnswerView): void {
       ${v.notices.map((n) => `<div class="notice ${n.tone}">${ICON_WARN}<span>${esc(n.text)}</span></div>`).join('')}
       <div class="chart">${chart(v.chart)}</div>
       <p class="answer">${esc(v.answerText)}</p>
+      ${pipeline(v.pipeline)}
       ${v.followUps.length ? `<div class="chips">${v.followUps.map((f, i) => `<button class="chip" data-i="${i}">${esc(f)}</button>`).join('')}</div>` : ''}
     </div>
     <footer class="trust ${v.trust.level}">${v.trust.level === 'official' ? ICON_OK : ICON_WARN}<span>${esc(v.trust.label)}</span>${named.length ? '<button class="link" data-how>How it’s calculated</button>' : ''}</footer>
