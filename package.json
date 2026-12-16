@@ -24,7 +24,7 @@
   "dependencies": {
     "@ctx/brand": "link:.repos/collector/packages/brand",
     "@ctx/sdk": "workspace:*",
-    "@modelcontextprotocol/ext-apps": "1.7.5",
+    "@modelcontextprotocol/ext-apps": "2.1.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "zod": "4.6.7"
   },
